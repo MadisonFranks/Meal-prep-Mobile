@@ -1,111 +1,148 @@
 
--- Meal Prep Mobile App
--- Project Check-In 2: Database Queries
--- Expanded Six-Table Database
+-- TEST 1: Database integrity
 
--- Query 1: Show all currently available meals
-SELECT *
-FROM MenuItems
-WHERE IsAvailable = TRUE;
+PRAGMA integrity_check;
 
+-- TEST 2: Foreign key integrity
 
--- Query 2: Show meal names, prices, and nutrition
+PRAGMA foreign_key_check;
+
+-- TEST 3: Inspect primary key definitions
+
+PRAGMA table_info(Customers);
+PRAGMA table_info(MenuItems);
+PRAGMA table_info(Orders);
+PRAGMA table_info(OrderItems);
+
+-- TEST 4: Customer weekly menu
+
 SELECT
+    MenuItemID,
     ItemName,
     Price,
     Calories,
     Protein,
     Carbs,
     Fat
-FROM MenuItems;
+FROM MenuItems
+WHERE IsAvailable = 1;
 
+-- TEST 5: Admin menu
 
--- Query 3: Show all orders for a specific customer
--- Customer 1 = Emma Johnson
+SELECT
+    MenuItemID,
+    ItemName,
+    Price,
+    IsAvailable
+FROM MenuItems
+ORDER BY MenuItemID;
+
+-- TEST 6: Active pickup locations
+
+SELECT *
+FROM PickupLocations
+WHERE IsActive = 1;
+
+-- TEST 7: Active bulk discounts
+
+SELECT *
+FROM BulkDiscounts
+WHERE IsActive = 1
+ORDER BY MinimumQuantity;
+
+-- TEST 8: Customer order history
+
+SELECT
+    o.OrderID,
+    c.FirstName,
+    c.LastName,
+    o.OrderDate,
+    o.Subtotal,
+    o.DiscountAmount,
+    o.TotalAmount,
+    o.OrderStatus,
+    p.LocationName
+FROM Orders o
+JOIN Customers c
+    ON o.CustomerID = c.CustomerID
+JOIN PickupLocations p
+    ON o.PickupLocationID = p.PickupLocationID
+ORDER BY o.OrderID DESC;
+
+-- TEST 9: Order details
+
+SELECT
+    oi.OrderID,
+    m.ItemName,
+    oi.Quantity,
+    oi.PriceAtPurchase,
+    ROUND(
+        oi.Quantity * oi.PriceAtPurchase,
+        2
+    ) AS LineTotal
+FROM OrderItems oi
+JOIN MenuItems m
+    ON oi.MenuItemID = m.MenuItemID
+ORDER BY oi.OrderID DESC;
+
+-- TEST 10: Verify order totals
+
+SELECT
+    OrderID,
+    Subtotal,
+    DiscountAmount,
+    TotalAmount
+FROM Orders
+WHERE ABS(
+    TotalAmount -
+    (Subtotal - DiscountAmount)
+) > 0.005;
+
+-- Expected result: zero rows.
+
+-- TEST 11: Duplicate order items
+
+SELECT
+    OrderID,
+    MenuItemID,
+    COUNT(*) AS DuplicateCount
+FROM OrderItems
+GROUP BY OrderID, MenuItemID
+HAVING COUNT(*) > 1;
+
+-- Expected result: zero rows.
+
+-- TEST 12: Inspect missing primary keys
+
 SELECT *
 FROM Orders
-WHERE CustomerID = 1;
+WHERE OrderID IS NULL;
 
+SELECT *
+FROM MenuItems
+WHERE MenuItemID IS NULL;
 
--- Query 4: Show orders with customer information
-SELECT
-    Customers.FirstName,
-    Customers.LastName,
-    Orders.OrderID,
-    Orders.OrderDate,
-    Orders.TotalAmount,
-    Orders.OrderStatus
-FROM Customers
-JOIN Orders
-    ON Customers.CustomerID = Orders.CustomerID;
+-- Expected result: zero rows.
 
+-- TEST 13: Investigate query execution
 
--- Query 5: Show meals contained in Order 101
-SELECT
-    MenuItems.ItemName,
-    OrderItems.Quantity,
-    OrderItems.PriceAtPurchase,
-    OrderItems.Quantity * OrderItems.PriceAtPurchase
-        AS LineTotal
+EXPLAIN QUERY PLAN
+SELECT *
+FROM MenuItems
+WHERE IsAvailable = 1;
+
+-- TEST 14: Most recently created order
+
+SELECT *
+FROM Orders
+ORDER BY OrderID DESC
+LIMIT 1;
+
+-- TEST 15: Verify saved order items
+
+SELECT *
 FROM OrderItems
-JOIN MenuItems
-    ON OrderItems.MenuItemID = MenuItems.MenuItemID
-WHERE OrderItems.OrderID = 101;
-
-
--- Query 6: Show orders with pickup location information
-SELECT
-    Orders.OrderID,
-    Customers.FirstName,
-    Customers.LastName,
-    PickupLocations.LocationName,
-    Orders.OrderStatus
-FROM Orders
-JOIN Customers
-    ON Orders.CustomerID = Customers.CustomerID
-JOIN PickupLocations
-    ON Orders.PickupLocationID =
-       PickupLocations.PickupLocationID;
-
-
--- Query 7: Show orders with bulk discounts
-SELECT
-    Orders.OrderID,
-    Customers.FirstName,
-    Customers.LastName,
-    BulkDiscounts.DiscountName,
-    BulkDiscounts.DiscountPercent,
-    Orders.Subtotal,
-    Orders.DiscountAmount,
-    Orders.TotalAmount
-FROM Orders
-JOIN Customers
-    ON Orders.CustomerID = Customers.CustomerID
-JOIN BulkDiscounts
-    ON Orders.BulkDiscountID =
-       BulkDiscounts.BulkDiscountID;
-
-
--- Query 8: Verify order totals from order items
-SELECT
-    Orders.OrderID,
-    SUM(
-        OrderItems.Quantity *
-        OrderItems.PriceAtPurchase
-    ) AS CalculatedSubtotal,
-    Orders.Subtotal AS StoredSubtotal,
-    Orders.DiscountAmount,
-    Orders.TotalAmount AS StoredTotal,
-    SUM(
-        OrderItems.Quantity *
-        OrderItems.PriceAtPurchase
-    ) - Orders.DiscountAmount
-        AS CalculatedTotal
-FROM Orders
-JOIN OrderItems
-    ON Orders.OrderID = OrderItems.OrderID
-GROUP BY
-    Orders.OrderID,
-    Orders.Subtotal,
-    Orders.DiscountAmount,
-    Orders.TotalAmount;
+WHERE OrderID = (
+    SELECT MAX(OrderID)
+    FROM Orders
+);

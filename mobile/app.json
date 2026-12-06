@@ -1,0 +1,28 @@
+
+{
+  "expo": {
+    "name": "Meal Prep Mobile",
+    "slug": "meal-prep-mobile",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "light",
+    "backgroundColor": "#F5F5F5",
+    "ios": {
+      "supportsTablet": true,
+      "infoPlist": {
+        "NSLocalNetworkUsageDescription": "Meal Prep Mobile connects to the local development server to retrieve meals and save orders.",
+        "NSAppTransportSecurity": {
+          "NSAllowsLocalNetworking": true
+        }
+      }
+    },
+    "android": {
+      "adaptiveIcon": {
+        "backgroundColor": "#18181B"
+      }
+    },
+    "web": {
+      "bundler": "metro"
+    }
+  }
+}
