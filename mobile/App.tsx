@@ -84,6 +84,15 @@ type Dashboard = {
   meals: number;
   orders: number;
   revenue: number;
+  weeklyTotalMeals?: number;
+  weeklyTotalOrders?: number;
+  weekStart?: string;
+  weekEnd?: string;
+  mealTallies?: {
+    MenuItemID: number;
+    ItemName: string;
+    Quantity: number;
+  }[];
 };
 
 const customerPages = [
@@ -100,7 +109,7 @@ const adminPages = [
   "Manage Orders",
   "Customers",
   "Pickup Locations",
-  "Bulk Discounts",
+  "Meal Pricing",
 ];
 
 const money = (value: number) =>
@@ -383,32 +392,10 @@ export default function App() {
     0
   );
 
-  const subtotalCents = cartItems.reduce((sum, item) => {
-    const meal = adminMeals.find(
-      m => m.MenuItemID === item.MenuItemID
-    );
-
-    return sum +
-      Math.round(Number(meal?.Price || 0) * 100) *
-      item.Quantity;
-  }, 0);
-
-  const selectedDiscount = discounts
-    .filter(d => d.MinimumQuantity <= cartCount)
-    .sort((a, b) =>
-      b.MinimumQuantity - a.MinimumQuantity ||
-      b.DiscountPercent - a.DiscountPercent ||
-      b.BulkDiscountID - a.BulkDiscountID
-    )[0];
-
-  const discountCents = Math.round(
-    subtotalCents *
-    ((selectedDiscount?.DiscountPercent || 0) / 100)
-  );
-
-  const subtotal = subtotalCents / 100;
-  const discountAmount = discountCents / 100;
-  const total = (subtotalCents - discountCents) / 100;
+  const pricePerMeal = cartCount >= 10 ? 11 : 12;
+  const subtotal = cartCount * 12;
+  const discountAmount = cartCount >= 10 ? cartCount : 0;
+  const total = cartCount * pricePerMeal;
 
   const customerOrders = orders.filter(
     order => order.CustomerID === customerID
@@ -417,8 +404,8 @@ export default function App() {
   // CREATE ORDER
 
   const placeOrder = () => {
-    if (!cartCount) {
-      setError("Your cart is empty.");
+    if (cartCount < 3) {
+      setError("A minimum of 3 meals is required.");
       return;
     }
 
@@ -508,14 +495,7 @@ export default function App() {
       return;
     }
 
-    if (
-      !price.trim() ||
-      !Number.isFinite(Number(price)) ||
-      Number(price) <= 0
-    ) {
-      setError("Price must be greater than zero.");
-      return;
-    }
+
 
     const nutrition = [calories, protein, carbs, fat];
 
@@ -533,7 +513,7 @@ export default function App() {
       await api("/api/menu", "POST", {
         ItemName: mealName.trim(),
         Description: description.trim(),
-        Price: Number(price),
+        Price: 12,
         Calories: Number(calories),
         Protein: Number(protein),
         Carbs: Number(carbs),
@@ -675,10 +655,10 @@ export default function App() {
       <Text style={styles.cardTitle}>{meal.ItemName}</Text>
 
       <Text style={styles.muted}>
-        {meal.Calories} CAL · {meal.Protein}G PROTEIN
+        {meal.Calories} CAL Â· {meal.Protein}G PROTEIN
       </Text>
 
-      <Text style={styles.price}>{money(meal.Price)}</Text>
+      <Text style={styles.price}>$12.00 / meal</Text>
 
       <View style={styles.row}>
         <Button
@@ -708,21 +688,42 @@ export default function App() {
       <Text style={styles.cardTitle}>Order Summary</Text>
 
       <View style={styles.row}>
-        <Text style={styles.muted}>Subtotal</Text>
+        <Text style={styles.muted}>Total Meals</Text>
+        <Text style={styles.body}>{cartCount}</Text>
+      </View>
+
+      <View style={styles.row}>
+        <Text style={styles.muted}>Price Per Meal</Text>
+        <Text style={styles.body}>{money(pricePerMeal)}</Text>
+      </View>
+
+      <View style={styles.row}>
+        <Text style={styles.muted}>Standard Price Subtotal</Text>
         <Text style={styles.body}>{money(subtotal)}</Text>
       </View>
 
       <View style={styles.row}>
-        <Text style={styles.muted}>Bulk Discount</Text>
+        <Text style={styles.muted}>Bulk Savings</Text>
         <Text style={styles.success}>
-          −{money(discountAmount)}
+          -{money(discountAmount)}
         </Text>
       </View>
 
-      {selectedDiscount && (
+      {cartCount < 3 && (
+        <Text style={styles.error}>
+          Add {3 - cartCount} more meal(s) to checkout.
+        </Text>
+      )}
+
+      {cartCount >= 3 && cartCount < 10 && (
+        <Text style={styles.muted}>
+          Add {10 - cartCount} more meal(s) to unlock $11 pricing.
+        </Text>
+      )}
+
+      {cartCount >= 10 && (
         <Text style={styles.success}>
-          {selectedDiscount.DiscountName} ·{" "}
-          {selectedDiscount.DiscountPercent}% off
+          Bulk pricing unlocked!
         </Text>
       )}
 
@@ -846,15 +847,15 @@ export default function App() {
                 More Meals. More Savings.
               </Text>
 
-              {discounts.map(discount => (
-                <Text
-                  key={discount.BulkDiscountID}
-                  style={styles.body}
-                >
-                  {discount.MinimumQuantity}+ meals:{" "}
-                  {discount.DiscountPercent}% off
-                </Text>
-              ))}
+              <Text style={styles.body}>
+  Minimum order: 3 meals
+</Text>
+<Text style={styles.body}>
+  3-9 meals: $12 per meal
+</Text>
+<Text style={styles.success}>
+  10+ meals: $11 per meal
+</Text>
 
               <Button
                 title="How It Works"
@@ -936,7 +937,7 @@ export default function App() {
             </Text>
 
             <Text style={styles.price}>
-              {money(selectedMeal.Price)}
+              $12.00 / meal
             </Text>
 
             <Text style={styles.body}>
@@ -1006,12 +1007,12 @@ export default function App() {
                   )}
 
                   <Text style={styles.price}>
-                    {money(Number(meal?.Price || 0) * item.Quantity)}
+                    {money(pricePerMeal * item.Quantity)}
                   </Text>
 
                   <View style={styles.quantityRow}>
                     <Button
-                      title="−"
+                      title="âˆ’"
                       secondary
                       onPress={() =>
                         updateQuantity(item.MenuItemID, -1)
@@ -1050,7 +1051,7 @@ export default function App() {
 
             <Button
               title="Proceed to Checkout"
-              disabled={!cartCount || !connected}
+              disabled={cartCount < 3 || !connected}
               onPress={() => navigate("Checkout")}
             />
 
@@ -1127,7 +1128,7 @@ export default function App() {
 
             <Button
               title={busy ? "Saving Order..." : "Place Order"}
-              disabled={busy || !connected}
+              disabled={busy || !connected || cartCount < 3}
               onPress={placeOrder}
             />
           </>
@@ -1330,6 +1331,78 @@ export default function App() {
               ))}
             </View>
 
+            <Text style={styles.heading}>
+              Weekly Meal Tallies
+            </Text>
+
+            <View style={styles.card}>
+              <Text style={styles.muted}>
+                {dashboard.weekStart || "Loading"} through{" "}
+                {dashboard.weekEnd || "Loading"}
+              </Text>
+
+              <View style={styles.grid}>
+                <View style={styles.metric}>
+                  <Text style={styles.muted}>
+                    Total Meals This Week
+                  </Text>
+                  <Text style={styles.metricValue}>
+                    {dashboard.weeklyTotalMeals || 0}
+                  </Text>
+                </View>
+
+                <View style={styles.metric}>
+                  <Text style={styles.muted}>
+                    Weekly Orders
+                  </Text>
+                  <Text style={styles.metricValue}>
+                    {dashboard.weeklyTotalOrders || 0}
+                  </Text>
+                </View>
+              </View>
+
+              <View style={styles.divider} />
+
+              <Text style={styles.cardTitle}>
+                Individual Meal Quantities
+              </Text>
+
+              {!(dashboard.mealTallies || []).length && (
+                <Text style={styles.muted}>
+                  No meals ordered this week.
+                </Text>
+              )}
+
+              {(dashboard.mealTallies || []).map(meal => (
+                <View
+                  key={meal.MenuItemID}
+                  style={styles.row}
+                >
+                  <Text style={styles.body}>
+                    {meal.ItemName}
+                  </Text>
+                  <Text style={styles.cardTitle}>
+                    {meal.Quantity}
+                  </Text>
+                </View>
+              ))}
+
+              <View style={styles.divider} />
+
+              <View style={styles.row}>
+                <Text style={styles.cardTitle}>
+                  Total Meals
+                </Text>
+                <Text style={styles.price}>
+                  {dashboard.weeklyTotalMeals || 0}
+                </Text>
+              </View>
+
+              <Text style={styles.muted}>
+                Cancelled orders are excluded.
+              </Text>
+            </View>
+
             <Text style={styles.heading}>Recent Orders</Text>
 
             {orders.slice(0, 5).map(order =>
@@ -1350,7 +1423,7 @@ export default function App() {
                 </Text>
 
                 <Text style={styles.price}>
-                  {money(meal.Price)}
+                  $12.00 / meal
                 </Text>
 
                 <Text style={styles.muted}>
@@ -1383,13 +1456,6 @@ export default function App() {
               value={description}
               onChangeText={setDescription}
               multiline
-            />
-
-            <Field
-              label="Price"
-              value={price}
-              onChangeText={setPrice}
-              numeric
             />
 
             <Field
@@ -1503,57 +1569,44 @@ export default function App() {
           </>
         );
 
-      case "Bulk Discounts":
+      case "Meal Pricing":
         return (
           <>
-            <Text style={styles.heading}>Bulk Discounts</Text>
+            <Text style={styles.heading}>Meal Pricing</Text>
 
-            {discounts.map(discount => (
-              <View
-                key={discount.BulkDiscountID}
-                style={styles.card}
-              >
-                <Text style={styles.cardTitle}>
-                  {discount.DiscountName}
-                </Text>
+            <View style={styles.card}>
+              <Text style={styles.cardTitle}>
+                Minimum Order
+              </Text>
+              <Text style={styles.price}>3 Meals</Text>
+            </View>
 
-                <Text style={styles.price}>
-                  {discount.DiscountPercent}% OFF
-                </Text>
+            <View style={styles.card}>
+              <Text style={styles.cardTitle}>
+                Standard Pricing
+              </Text>
+              <Text style={styles.price}>$12.00</Text>
+              <Text style={styles.body}>
+                Orders of 3 through 9 meals
+              </Text>
+            </View>
 
-                <Text style={styles.body}>
-                  Minimum {discount.MinimumQuantity} meals
-                </Text>
-              </View>
-            ))}
+            <View style={styles.card}>
+              <Text style={styles.cardTitle}>
+                Bulk Pricing
+              </Text>
+              <Text style={styles.price}>$11.00</Text>
+              <Text style={styles.body}>
+                Orders of 10 or more meals
+              </Text>
+            </View>
 
-            <Text style={styles.heading}>Add Discount</Text>
-
-            <Field
-              label="Discount Name"
-              value={discountName}
-              onChangeText={setDiscountName}
-            />
-
-            <Field
-              label="Minimum Quantity"
-              value={minimum}
-              onChangeText={setMinimum}
-              numeric
-            />
-
-            <Field
-              label="Discount Percentage"
-              value={percent}
-              onChangeText={setPercent}
-              numeric
-            />
-
-            <Button
-              title="Save Discount"
-              disabled={busy || !connected}
-              onPress={createDiscount}
-            />
+            <View style={styles.notice}>
+              <Text style={styles.body}>
+                Pricing is automatically calculated based
+                on the total number of meals ordered.
+              </Text>
+            </View>
           </>
         );
 
@@ -1619,8 +1672,8 @@ export default function App() {
             {loading
               ? "Connecting..."
               : connected
-                ? "● Database Connected"
-                : "● Database Disconnected"}
+                ? "â— Database Connected"
+                : "â— Database Disconnected"}
           </Text>
 
           <TouchableOpacity

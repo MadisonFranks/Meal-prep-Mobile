@@ -7,6 +7,11 @@ const path = require("path");
 const app = express();
 const PORT = 3000;
 
+const MINIMUM_MEALS = 3;
+const BULK_THRESHOLD = 10;
+const STANDARD_PRICE = 12;
+const BULK_PRICE = 11;
+
 app.use(cors());
 app.use(express.json({ limit: "100kb" }));
 
@@ -45,12 +50,63 @@ function route(handler) {
 const round = value =>
   Math.round(value * 100) / 100;
 
+function getMealPrice(quantity) {
+  return quantity >= BULK_THRESHOLD
+    ? BULK_PRICE
+    : STANDARD_PRICE;
+}
+
+function getCentralDate() {
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone: "America/Chicago",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit"
+  }).formatToParts(new Date());
+
+  const values = Object.fromEntries(
+    parts.map(part => [part.type, part.value])
+  );
+
+  return `${values.year}-${values.month}-${values.day}`;
+}
+
+function getWeekRange() {
+  const date = new Date(
+    `${getCentralDate()}T00:00:00Z`
+  );
+
+  const day = date.getUTCDay();
+  const offset = day === 0 ? 6 : day - 1;
+
+  date.setUTCDate(date.getUTCDate() - offset);
+
+  const start = date.toISOString().slice(0, 10);
+
+  date.setUTCDate(date.getUTCDate() + 6);
+
+  const end = date.toISOString().slice(0, 10);
+
+  return { start, end };
+}
+
 // API STATUS
 
 app.get("/", (req, res) => {
   res.json({
-    message: "Meal Prep Mobile API is running!",
+    message: "MACRO Academy API is running!",
     database: "Connected"
+  });
+});
+
+// PRICING
+
+app.get("/api/pricing", (req, res) => {
+  res.json({
+    minimumMeals: MINIMUM_MEALS,
+    bulkThreshold: BULK_THRESHOLD,
+    standardPrice: STANDARD_PRICE,
+    bulkPrice: BULK_PRICE
   });
 });
 
@@ -86,7 +142,6 @@ app.post("/api/menu", route((req, res) => {
   const {
     ItemName,
     Description = "",
-    Price,
     Calories = 0,
     Protein = 0,
     Carbs = 0,
@@ -101,16 +156,9 @@ app.post("/api/menu", route((req, res) => {
     fail("Enter a valid meal name.");
   }
 
-  if (
-    Price === "" ||
-    Price == null ||
-    !Number.isFinite(Number(Price)) ||
-    Number(Price) <= 0
-  ) {
-    fail("Enter a valid meal price.");
-  }
-
-  const nutrition = [Calories, Protein, Carbs, Fat];
+  const nutrition = [
+    Calories, Protein, Carbs, Fat
+  ];
 
   if (nutrition.some(value =>
     !Number.isInteger(Number(value)) ||
@@ -133,7 +181,7 @@ app.post("/api/menu", route((req, res) => {
       id,
       ItemName.trim(),
       String(Description),
-      round(Number(Price)),
+      STANDARD_PRICE,
       Number(Calories),
       Number(Protein),
       Number(Carbs),
@@ -162,9 +210,13 @@ app.patch("/api/menu/:id/availability", route((req, res) => {
     WHERE MenuItemID = ?
   `).run(IsAvailable ? 1 : 0, req.params.id);
 
-  if (!result.changes) fail("Meal not found.", 404);
+  if (!result.changes) {
+    fail("Meal not found.", 404);
+  }
 
-  res.json({ message: "Availability updated." });
+  res.json({
+    message: "Availability updated."
+  });
 }));
 
 // CUSTOMERS
@@ -197,7 +249,9 @@ app.post("/api/customers", route((req, res) => {
 
   if (
     typeof Email !== "string" ||
-    !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(Email.trim())
+    !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(
+      Email.trim()
+    )
   ) {
     fail("Enter a valid email address.");
   }
@@ -249,7 +303,10 @@ app.get("/api/pickup-locations", route((req, res) => {
 }));
 
 app.post("/api/pickup-locations", route((req, res) => {
-  const { LocationName, Address = "" } = req.body;
+  const {
+    LocationName,
+    Address = ""
+  } = req.body;
 
   if (
     typeof LocationName !== "string" ||
@@ -287,67 +344,19 @@ app.post("/api/pickup-locations", route((req, res) => {
   });
 }));
 
-// BULK DISCOUNTS
+// LEGACY BULK DISCOUNTS
+// Historical records remain in the database.
+// New orders use fixed quantity-based pricing.
 
-app.get("/api/discounts", route((req, res) => {
-  res.json(db.prepare(`
-    SELECT * FROM BulkDiscounts
-    WHERE IsActive = 1
-    ORDER BY MinimumQuantity
-  `).all());
-}));
+app.get("/api/discounts", (req, res) => {
+  res.json([]);
+});
 
-app.post("/api/discounts", route((req, res) => {
-  const {
-    DiscountName,
-    MinimumQuantity,
-    DiscountPercent
-  } = req.body;
-
-  if (
-    typeof DiscountName !== "string" ||
-    !DiscountName.trim() ||
-    !Number.isInteger(Number(MinimumQuantity)) ||
-    Number(MinimumQuantity) <= 0 ||
-    DiscountPercent == null ||
-    DiscountPercent === "" ||
-    !Number.isFinite(Number(DiscountPercent)) ||
-    Number(DiscountPercent) < 0 ||
-    Number(DiscountPercent) > 100
-  ) {
-    fail("Invalid discount rule.");
-  }
-
-  const id = db.transaction(() => {
-    const id = nextId(
-      "BulkDiscounts",
-      "BulkDiscountID"
-    );
-
-    db.prepare(`
-      INSERT INTO BulkDiscounts (
-        BulkDiscountID,
-        DiscountName,
-        MinimumQuantity,
-        DiscountPercent,
-        IsActive
-      )
-      VALUES (?, ?, ?, ?, 1)
-    `).run(
-      id,
-      DiscountName.trim(),
-      Number(MinimumQuantity),
-      Number(DiscountPercent)
-    );
-
-    return id;
-  }).immediate();
-
-  res.status(201).json({
-    message: "Discount saved.",
-    BulkDiscountID: id
+app.post("/api/discounts", (req, res) => {
+  res.status(400).json({
+    error: "Pricing is now based on fixed meal quantities."
   });
-}));
+});
 
 // ORDER CREATION
 
@@ -363,7 +372,9 @@ const createOrder = db.transaction(body => {
     WHERE CustomerID = ?
   `).get(CustomerID ?? null);
 
-  if (!customer) fail("Invalid customer.");
+  if (!customer) {
+    fail("Invalid customer.");
+  }
 
   const location = db.prepare(`
     SELECT * FROM PickupLocations
@@ -371,7 +382,9 @@ const createOrder = db.transaction(body => {
     AND IsActive = 1
   `).get(PickupLocationID ?? null);
 
-  if (!location) fail("Invalid pickup location.");
+  if (!location) {
+    fail("Invalid pickup location.");
+  }
 
   if (
     !Array.isArray(items) ||
@@ -381,12 +394,13 @@ const createOrder = db.transaction(body => {
     fail("Your cart is empty or invalid.");
   }
 
-  let subtotalCents = 0;
-  let totalQuantity = 0;
-
   const quantities = new Map();
 
   for (const item of items) {
+    if (!item || typeof item !== "object") {
+      fail("Invalid meal.");
+    }
+
     const id = Number(item.MenuItemID);
     const quantity = Number(item.Quantity);
 
@@ -410,6 +424,18 @@ const createOrder = db.transaction(body => {
     quantities.set(id, combined);
   }
 
+  const totalQuantity = Array.from(
+    quantities.values()
+  ).reduce((sum, quantity) => sum + quantity, 0);
+
+  if (totalQuantity < MINIMUM_MEALS) {
+    fail("A minimum of 3 meals is required.");
+  }
+
+  const unitPrice = getMealPrice(totalQuantity);
+  const subtotalCents =
+    totalQuantity * unitPrice * 100;
+
   const orderItems = [];
 
   for (const [id, quantity] of quantities) {
@@ -423,40 +449,18 @@ const createOrder = db.transaction(body => {
       fail("A selected meal is unavailable.");
     }
 
-    subtotalCents +=
-      Math.round(meal.Price * 100) * quantity;
-
-    totalQuantity += quantity;
-
     orderItems.push({
       MenuItemID: id,
       Quantity: quantity,
-      PriceAtPurchase: meal.Price
+      PriceAtPurchase: unitPrice
     });
   }
 
-  const discount = db.prepare(`
-    SELECT * FROM BulkDiscounts
-    WHERE IsActive = 1
-    AND MinimumQuantity <= ?
-    ORDER BY MinimumQuantity DESC,
-             DiscountPercent DESC,
-             BulkDiscountID DESC
-    LIMIT 1
-  `).get(totalQuantity);
-
-  const discountCents = Math.round(
-    subtotalCents *
-    ((discount?.DiscountPercent || 0) / 100)
-  );
-
   const subtotal = subtotalCents / 100;
-  const discountAmount = discountCents / 100;
+  const discountAmount = 0;
+  const totalAmount = subtotal;
 
   const orderID = nextId("Orders", "OrderID");
-
-  // Calculate TotalAmount inside SQL to match
-  // the existing database CHECK constraint.
 
   db.prepare(`
     INSERT INTO Orders (
@@ -471,19 +475,19 @@ const createOrder = db.transaction(body => {
       BulkDiscountID
     )
     VALUES (
-      ?, ?, DATE('now'),
+      ?, ?, ?,
       ?, ?, ? - ?,
-      'Received', ?, ?
+      'Received', ?, NULL
     )
   `).run(
     orderID,
     CustomerID,
+    getCentralDate(),
     subtotal,
     discountAmount,
     subtotal,
     discountAmount,
-    PickupLocationID,
-    discount?.BulkDiscountID ?? null
+    PickupLocationID
   );
 
   const insertItem = db.prepare(`
@@ -516,9 +520,12 @@ const createOrder = db.transaction(body => {
     OrderID: orderID,
     Subtotal: subtotal,
     DiscountAmount: discountAmount,
-    TotalAmount: (subtotalCents - discountCents) / 100,
+    TotalAmount: totalAmount,
     OrderStatus: "Received",
-    Quantity: totalQuantity
+    Quantity: totalQuantity,
+    PricePerMeal: unitPrice,
+    BulkPricingApplied:
+      totalQuantity >= BULK_THRESHOLD
   };
 });
 
@@ -589,10 +596,63 @@ app.patch("/api/orders/:id/status", route((req, res) => {
     WHERE OrderID = ?
   `).run(OrderStatus, req.params.id);
 
-  if (!result.changes) fail("Order not found.", 404);
+  if (!result.changes) {
+    fail("Order not found.", 404);
+  }
 
-  res.json({ message: "Order status updated." });
+  res.json({
+    message: "Order status updated."
+  });
 }));
+
+// WEEKLY MEAL TALLIES
+
+function getWeeklyTallies() {
+  const { start, end } = getWeekRange();
+
+  const mealTallies = db.prepare(`
+    SELECT
+      m.MenuItemID,
+      m.ItemName,
+      COALESCE(SUM(oi.Quantity), 0) AS Quantity
+    FROM OrderItems oi
+    JOIN Orders o
+      ON oi.OrderID = o.OrderID
+    JOIN MenuItems m
+      ON oi.MenuItemID = m.MenuItemID
+    WHERE DATE(o.OrderDate) BETWEEN ? AND ?
+      AND o.OrderStatus != 'Cancelled'
+    GROUP BY m.MenuItemID, m.ItemName
+    ORDER BY Quantity DESC, m.ItemName ASC
+  `).all(start, end);
+
+  const totalMeals = mealTallies.reduce(
+    (sum, meal) => sum + meal.Quantity,
+    0
+  );
+
+  const totalOrders = db.prepare(`
+    SELECT COUNT(*) AS total
+    FROM Orders
+    WHERE DATE(OrderDate) BETWEEN ? AND ?
+      AND OrderStatus != 'Cancelled'
+  `).get(start, end).total;
+
+  return {
+    weekStart: start,
+    weekEnd: end,
+    totalMeals,
+    totalOrders,
+    mealTallies
+  };
+}
+
+app.get(
+  "/api/admin/weekly-tallies",
+  route((req, res) => {
+    res.json(getWeeklyTallies());
+  })
+);
 
 // ADMIN DASHBOARD
 
@@ -615,11 +675,18 @@ app.get("/api/admin/dashboard", route((req, res) => {
     WHERE OrderStatus != 'Cancelled'
   `).get().total;
 
+  const weekly = getWeeklyTallies();
+
   res.json({
     customers,
     meals,
     orders,
-    revenue: round(revenue)
+    revenue: round(revenue),
+    weeklyTotalMeals: weekly.totalMeals,
+    weeklyTotalOrders: weekly.totalOrders,
+    weekStart: weekly.weekStart,
+    weekEnd: weekly.weekEnd,
+    mealTallies: weekly.mealTallies
   });
 }));
 
@@ -654,8 +721,11 @@ app.use((error, req, res, next) => {
 
 app.listen(PORT, "0.0.0.0", () => {
   console.log("==============================");
-  console.log("MEAL PREP MOBILE API");
+  console.log("MACRO ACADEMY API");
   console.log("Database connected successfully");
+  console.log("Minimum order: 3 meals");
+  console.log("3-9 meals: $12 each");
+  console.log("10+ meals: $11 each");
   console.log(`http://localhost:${PORT}`);
   console.log("==============================");
 });
