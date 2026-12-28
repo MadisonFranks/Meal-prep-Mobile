@@ -1,5 +1,5 @@
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
   KeyboardAvoidingView,
@@ -48,20 +48,41 @@ type Customer = {
   LastName: string;
   Email: string;
   Phone: string;
+  IsWorkoutClient: boolean | number;
 };
+
+type Account = {
+  role: "customer" | "admin";
+  CustomerID?: number;
+  AdminID?: number;
+  FirstName: string;
+  LastName: string;
+  Email: string;
+  Phone?: string;
+  IsWorkoutClient?: boolean;
+};
+
+type Session = {
+  token: string;
+  expiresAt: string;
+  account: Account;
+};
+
+type AuthView = "login" | "register" | "admin";
+
+class ApiError extends Error {
+  status: number;
+
+  constructor(message: string, status: number) {
+    super(message);
+    this.status = status;
+  }
+}
 
 type Location = {
   PickupLocationID: number;
   LocationName: string;
   Address: string;
-  IsActive: number;
-};
-
-type Discount = {
-  BulkDiscountID: number;
-  DiscountName: string;
-  MinimumQuantity: number;
-  DiscountPercent: number;
   IsActive: number;
 };
 
@@ -115,23 +136,30 @@ const adminPages = [
 const money = (value: number) =>
   `$${Number(value || 0).toFixed(2)}`;
 
-async function api<T>(
+async function requestAPI<T>(
   endpoint: string,
   method = "GET",
-  body?: object
+  body?: object,
+  token?: string
 ): Promise<T> {
-  const response = await fetch(`${API_URL}${endpoint}`, {
+  const response = await fetch(API_URL + endpoint, {
     method,
     headers: {
       "Content-Type": "application/json",
+      ...(token
+        ? { Authorization: "Bearer " + token }
+        : {}),
     },
     ...(body ? { body: JSON.stringify(body) } : {}),
   });
 
-  const data = await response.json();
+  const data = await response.json().catch(() => ({}));
 
   if (!response.ok) {
-    throw new Error(data.error || "Request failed.");
+    throw new ApiError(
+      data.error || "Request failed.",
+      response.status
+    );
   }
 
   return data as T;
@@ -177,12 +205,14 @@ function Field({
   onChangeText,
   numeric = false,
   multiline = false,
+  secure = false,
 }: {
   label: string;
   value: string;
   onChangeText: (value: string) => void;
   numeric?: boolean;
   multiline?: boolean;
+  secure?: boolean;
 }) {
   return (
     <View style={styles.field}>
@@ -197,6 +227,8 @@ function Field({
         keyboardType={numeric ? "decimal-pad" : "default"}
         autoCapitalize="none"
         multiline={multiline}
+        secureTextEntry={secure}
+        autoCorrect={false}
         style={[
           styles.input,
           multiline && { minHeight: 90 },
@@ -211,13 +243,27 @@ export default function App() {
   const desktop = width >= 850;
 
   const [mode, setMode] = useState("customer");
+  const [session, setSession] = useState<Session | null>(null);
+  const sessionRef = useRef<Session | null>(null);
+  const loadVersion = useRef(0);
+  const actionInProgress = useRef(false);
+
+  const [authView, setAuthView] =
+    useState<AuthView>("login");
+
+  const [password, setPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
+  const [returnToCheckout, setReturnToCheckout] = useState(false);
+
+  const account = session?.account;
+  const isCustomer = account?.role === "customer";
+  const isAdmin = account?.role === "admin";
   const [page, setPage] = useState("Home");
 
   const [meals, setMeals] = useState<Meal[]>([]);
   const [adminMeals, setAdminMeals] = useState<Meal[]>([]);
   const [customers, setCustomers] = useState<Customer[]>([]);
   const [locations, setLocations] = useState<Location[]>([]);
-  const [discounts, setDiscounts] = useState<Discount[]>([]);
   const [orders, setOrders] = useState<Order[]>([]);
 
   const [dashboard, setDashboard] = useState<Dashboard>({
@@ -230,7 +276,8 @@ export default function App() {
   const [cart, setCart] = useState<Record<number, number>>({});
   const [selectedMeal, setSelectedMeal] = useState<Meal | null>(null);
 
-  const [customerID, setCustomerID] = useState<number | null>(null);
+  const customerID =
+    isCustomer ? account?.CustomerID ?? null : null;
   const [pickupID, setPickupID] = useState<number | null>(null);
 
   const [confirmation, setConfirmation] = useState<{
@@ -263,66 +310,192 @@ export default function App() {
   const [locationName, setLocationName] = useState("");
   const [address, setAddress] = useState("");
 
-  const [discountName, setDiscountName] = useState("");
-  const [minimum, setMinimum] = useState("");
-  const [percent, setPercent] = useState("");
+  // SESSION MANAGEMENT
+
+  const resetPrivateData = () => {
+    setCustomers([]);
+    setAdminMeals([]);
+    setOrders([]);
+    setDashboard({
+      customers: 0,
+      meals: 0,
+      orders: 0,
+      revenue: 0,
+    });
+    setDetailOrder(null);
+    setOrderDetails([]);
+    setConfirmation(null);
+  };
+
+  const clearSession = () => {
+    loadVersion.current++;
+    sessionRef.current = null;
+    setSession(null);
+    setMode("customer");
+    setPage("Home");
+    setAuthView("login");
+    setReturnToCheckout(false);
+    setPassword("");
+    setConfirmPassword("");
+    setEmail("");
+    setFirstName("");
+    setLastName("");
+    setPhone("");
+    setCart({});
+    setPickupID(null);
+    setMessage("");
+    setError("");
+    setLoading(false);
+    resetPrivateData();
+  };
+
+  async function api<T>(
+    endpoint: string,
+    method = "GET",
+    body?: object
+  ): Promise<T> {
+    const token = sessionRef.current?.token;
+
+    try {
+      return await requestAPI<T>(
+        endpoint,
+        method,
+        body,
+        token
+      );
+    } catch (err) {
+      if (
+        err instanceof ApiError &&
+        err.status === 401 &&
+        token &&
+        sessionRef.current?.token === token
+      ) {
+        clearSession();
+        setPage("Account");
+        throw new Error("Your session expired. Please sign in again.");
+      }
+
+      throw err;
+    }
+  }
 
   // LOAD DATABASE RECORDS
 
   const loadData = async () => {
+    const activeSession = sessionRef.current;
+    const token = activeSession?.token;
+    const version = ++loadVersion.current;
+
+    const isCurrent = () =>
+      loadVersion.current === version &&
+      sessionRef.current?.token === token;
+
     setLoading(true);
     setError("");
 
     try {
-      const [
-        menuData,
-        adminMenuData,
-        customerData,
-        locationData,
-        discountData,
-        orderData,
-        dashboardData,
-      ] = await Promise.all([
-        api<Meal[]>("/api/menu"),
-        api<Meal[]>("/api/admin/menu"),
-        api<Customer[]>("/api/customers"),
-        api<Location[]>("/api/pickup-locations"),
-        api<Discount[]>("/api/discounts"),
-        api<Order[]>("/api/orders"),
-        api<Dashboard>("/api/admin/dashboard"),
+      const [menuData, locationData] = await Promise.all([
+        requestAPI<Meal[]>("/api/menu"),
+        requestAPI<Location[]>("/api/pickup-locations"),
       ]);
 
-      setMeals(menuData);
-      setAdminMeals(adminMenuData);
-      setCustomers(customerData);
-      setLocations(locationData);
-      setDiscounts(discountData);
-      setOrders(orderData);
-      setDashboard(dashboardData);
+      if (!isCurrent()) return;
 
-      setCustomerID(previous =>
-        customerData.some(c => c.CustomerID === previous)
-          ? previous
-          : null
-      );
+      setMeals(menuData);
+      setLocations(locationData);
 
       setPickupID(previous =>
-        locationData.some(l => l.PickupLocationID === previous)
+        locationData.some(
+          location => location.PickupLocationID === previous
+        )
           ? previous
           : null
       );
 
       setConnected(true);
-    } catch (err) {
-      setConnected(false);
 
-      setError(
-        err instanceof Error
-          ? err.message
-          : "Unable to connect to the database."
+      if (!activeSession) return;
+
+      const profile = await requestAPI<{ account: Account }>(
+        "/api/auth/me",
+        "GET",
+        undefined,
+        token
       );
+
+      if (!isCurrent()) return;
+
+      const refreshed = {
+        ...activeSession,
+        account: profile.account,
+      };
+
+      sessionRef.current = refreshed;
+      setSession(refreshed);
+
+      if (profile.account.role === "admin") {
+        const [
+          menu,
+          customerList,
+          orderList,
+          dashboardData,
+        ] = await Promise.all([
+          requestAPI<Meal[]>(
+            "/api/admin/menu", "GET", undefined, token
+          ),
+          requestAPI<Customer[]>(
+            "/api/customers", "GET", undefined, token
+          ),
+          requestAPI<Order[]>(
+            "/api/orders", "GET", undefined, token
+          ),
+          requestAPI<Dashboard>(
+            "/api/admin/dashboard", "GET", undefined, token
+          ),
+        ]);
+
+        if (!isCurrent()) return;
+
+        setAdminMeals(menu);
+        setCustomers(customerList);
+        setOrders(orderList);
+        setDashboard(dashboardData);
+      } else {
+        const personalOrders = await requestAPI<Order[]>(
+          "/api/orders",
+          "GET",
+          undefined,
+          token
+        );
+
+        if (!isCurrent()) return;
+
+        setOrders(personalOrders);
+        setCustomers([]);
+        setAdminMeals([]);
+      }
+    } catch (err) {
+      if (!isCurrent()) return;
+
+      if (
+        err instanceof ApiError &&
+        err.status === 401 &&
+        token
+      ) {
+        clearSession();
+        setPage("Account");
+        setError("Your session expired. Please sign in again.");
+      } else {
+        setConnected(false);
+
+        setError(
+          err instanceof Error
+            ? err.message
+            : "Unable to connect to the API."
+        );
+      }
     } finally {
-      setLoading(false);
+      if (isCurrent()) setLoading(false);
     }
   };
 
@@ -333,17 +506,53 @@ export default function App() {
   const navigate = (destination: string) => {
     setMessage("");
     setError("");
+
+    if (
+      adminPages.includes(destination) &&
+      sessionRef.current?.account.role !== "admin"
+    ) {
+      setAuthView("admin");
+      setPage("Account");
+      return;
+    }
+
+    if (
+      destination === "Checkout" &&
+      sessionRef.current?.account.role !== "customer"
+    ) {
+      setReturnToCheckout(true);
+      setAuthView("login");
+      setPage("Account");
+      return;
+    }
+
     setPage(destination);
+
+    if (destination === "Checkout") {
+      loadData();
+    }
   };
 
   const switchMode = (destination: string) => {
-    setMode(destination);
-    navigate(destination === "customer" ? "Home" : "Overview");
+    if (sessionRef.current) return;
+
+    setPassword("");
+    setConfirmPassword("");
+    setReturnToCheckout(false);
+
+    if (destination === "admin") {
+      setAuthView("admin");
+      navigate("Account");
+    } else {
+      setAuthView("login");
+      navigate("Home");
+    }
   };
 
   const perform = async (action: () => Promise<void>) => {
-    if (busy) return;
+    if (actionInProgress.current) return;
 
+    actionInProgress.current = true;
     setBusy(true);
     setError("");
     setMessage("");
@@ -357,8 +566,170 @@ export default function App() {
           : "An unexpected error occurred."
       );
     } finally {
+      actionInProgress.current = false;
       setBusy(false);
     }
+  };
+
+  // SIGN IN AND REGISTRATION
+
+  const authenticate = () => {
+    const normalizedEmail = email.trim().toLowerCase();
+
+    if (
+      normalizedEmail.length > 100 ||
+      !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail)
+    ) {
+      setError("Enter a valid email address.");
+      return;
+    }
+
+    if (!password) {
+      setError("Enter your password.");
+      return;
+    }
+
+    if (authView === "register") {
+      if (
+        !firstName.trim() ||
+        !lastName.trim() ||
+        firstName.trim().length > 50 ||
+        lastName.trim().length > 50
+      ) {
+        setError("Enter valid first and last names.");
+        return;
+      }
+
+      const digits = phone.replace(/\D/g, "");
+
+      if (
+        digits.length < 10 ||
+        digits.length > 15 ||
+        phone.length > 20 ||
+        !/^[0-9()+\-.\s]+$/.test(phone)
+      ) {
+        setError("Enter a valid phone number.");
+        return;
+      }
+
+      if (password.length < 12 || password.length > 128) {
+        setError("Use a password between 12 and 128 characters.");
+        return;
+      }
+
+      if (password !== confirmPassword) {
+        setError("Passwords do not match.");
+        return;
+      }
+    }
+
+    perform(async () => {
+      const endpoint =
+        authView === "register"
+          ? "/api/auth/register"
+          : authView === "admin"
+            ? "/api/auth/admin/login"
+            : "/api/auth/login";
+
+      const credentials =
+        authView === "register"
+          ? {
+              FirstName: firstName.trim(),
+              LastName: lastName.trim(),
+              Email: normalizedEmail,
+              Phone: phone.trim(),
+              Password: password,
+            }
+          : {
+              Email: normalizedEmail,
+              Password: password,
+            };
+
+      const result = await requestAPI<Session>(
+        endpoint,
+        "POST",
+        credentials
+      );
+
+      if (
+        !result.token ||
+        !result.account ||
+        result.account.role !==
+          (authView === "admin" ? "admin" : "customer")
+      ) {
+        throw new Error("Invalid authentication response.");
+      }
+
+      resetPrivateData();
+
+      sessionRef.current = result;
+      setSession(result);
+      setPassword("");
+      setConfirmPassword("");
+      setEmail("");
+      setFirstName("");
+      setLastName("");
+      setPhone("");
+
+      if (result.account.role === "admin") {
+        setCart({});
+        setPickupID(null);
+        setMode("admin");
+        setPage("Overview");
+      } else {
+        setMode("customer");
+        setPage(returnToCheckout ? "Checkout" : "Account");
+      }
+
+      setReturnToCheckout(false);
+      await loadData();
+    });
+  };
+
+  const signOut = () => {
+    perform(async () => {
+      const token = sessionRef.current?.token;
+
+      try {
+        if (token) {
+          await requestAPI(
+            "/api/auth/logout",
+            "POST",
+            undefined,
+            token
+          );
+        }
+      } finally {
+        clearSession();
+      }
+    });
+  };
+
+  const toggleWorkoutClient = (customer: Customer) => {
+    perform(async () => {
+      const result = await api<{
+        customer: Customer;
+        message: string;
+      }>(
+        "/api/admin/customers/" +
+          customer.CustomerID +
+          "/workout-client",
+        "PATCH",
+        {
+          IsWorkoutClient: !Boolean(customer.IsWorkoutClient),
+        }
+      );
+
+      setCustomers(previous =>
+        previous.map(item =>
+          item.CustomerID === customer.CustomerID
+            ? result.customer
+            : item
+        )
+      );
+
+      setMessage(result.message);
+    });
   };
 
   // SHOPPING CART
@@ -395,7 +766,15 @@ export default function App() {
   const pricePerMeal = cartCount >= 10 ? 11 : 12;
   const subtotal = cartCount * 12;
   const discountAmount = cartCount >= 10 ? cartCount : 0;
-  const total = cartCount * pricePerMeal;
+  const tierSubtotal = cartCount * pricePerMeal;
+
+  const workoutSavings =
+    isCustomer && account?.IsWorkoutClient
+      ? Math.round(tierSubtotal * 100 * 0.10) / 100
+      : 0;
+
+  const total =
+    Math.round(tierSubtotal * 100 - workoutSavings * 100) / 100;
 
   const customerOrders = orders.filter(
     order => order.CustomerID === customerID
@@ -410,7 +789,9 @@ export default function App() {
     }
 
     if (!customerID) {
-      setError("Select a customer account.");
+      setReturnToCheckout(true);
+      setAuthView("login");
+      navigate("Account");
       return;
     }
 
@@ -433,7 +814,6 @@ export default function App() {
         OrderID: number;
         TotalAmount: number;
       }>("/api/orders", "POST", {
-        CustomerID: customerID,
         PickupLocationID: pickupID,
         items: cartItems,
       });
@@ -443,47 +823,6 @@ export default function App() {
       setPage("Confirmation");
 
       await loadData();
-    });
-  };
-
-  // CREATE CUSTOMER
-
-  const createCustomer = () => {
-    if (!firstName.trim() || !lastName.trim()) {
-      setError("First and last names are required.");
-      return;
-    }
-
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) {
-      setError("Enter a valid email address.");
-      return;
-    }
-
-    if (phone && !/^[0-9()+\-\s]{7,20}$/.test(phone)) {
-      setError("Enter a valid phone number.");
-      return;
-    }
-
-    perform(async () => {
-      const result = await api<{ CustomerID: number }>(
-        "/api/customers",
-        "POST",
-        {
-          FirstName: firstName.trim(),
-          LastName: lastName.trim(),
-          Email: email.trim(),
-          Phone: phone.trim(),
-        }
-      );
-
-      await loadData();
-
-      setCustomerID(result.CustomerID);
-      setFirstName("");
-      setLastName("");
-      setEmail("");
-      setPhone("");
-      setMessage("Customer account saved to the database.");
     });
   };
 
@@ -570,48 +909,6 @@ export default function App() {
     });
   };
 
-  // CREATE BULK DISCOUNT
-
-  const createDiscount = () => {
-    if (!discountName.trim()) {
-      setError("Discount name is required.");
-      return;
-    }
-
-    if (
-      !Number.isInteger(Number(minimum)) ||
-      Number(minimum) < 1
-    ) {
-      setError("Minimum quantity must be a positive integer.");
-      return;
-    }
-
-    if (
-      !percent.trim() ||
-      !Number.isFinite(Number(percent)) ||
-      Number(percent) <= 0 ||
-      Number(percent) > 100
-    ) {
-      setError("Discount must be between 0 and 100 percent.");
-      return;
-    }
-
-    perform(async () => {
-      await api("/api/discounts", "POST", {
-        DiscountName: discountName.trim(),
-        MinimumQuantity: Number(minimum),
-        DiscountPercent: Number(percent),
-      });
-
-      setDiscountName("");
-      setMinimum("");
-      setPercent("");
-
-      await loadData();
-      setMessage("Bulk discount saved.");
-    });
-  };
-
   // ORDER STATUS
 
   const updateOrderStatus = (id: number, status: string) => {
@@ -655,7 +952,7 @@ export default function App() {
       <Text style={styles.cardTitle}>{meal.ItemName}</Text>
 
       <Text style={styles.muted}>
-        {meal.Calories} CAL Â· {meal.Protein}G PROTEIN
+        {meal.Calories} CAL · {meal.Protein}G PROTEIN
       </Text>
 
       <Text style={styles.price}>$12.00 / meal</Text>
@@ -708,6 +1005,17 @@ export default function App() {
           -{money(discountAmount)}
         </Text>
       </View>
+
+      {isCustomer && !!account?.IsWorkoutClient && (
+        <View style={styles.row}>
+          <Text style={styles.muted}>
+            Workout Client Discount (10%)
+          </Text>
+          <Text style={styles.success}>
+            -{money(workoutSavings)}
+          </Text>
+        </View>
+      )}
 
       {cartCount < 3 && (
         <Text style={styles.error}>
@@ -804,6 +1112,14 @@ export default function App() {
   // APPLICATION SCREENS
 
   const renderPage = () => {
+    if (adminPages.includes(page) && !isAdmin) {
+      return null;
+    }
+
+    if (page === "Checkout" && !isCustomer) {
+      return null;
+    }
+
     switch (page) {
       case "Home":
         return (
@@ -983,7 +1299,7 @@ export default function App() {
             )}
 
             {cartItems.map(item => {
-              const meal = adminMeals.find(
+              const meal = meals.find(
                 m => m.MenuItemID === item.MenuItemID
               );
 
@@ -1012,7 +1328,7 @@ export default function App() {
 
                   <View style={styles.quantityRow}>
                     <Button
-                      title="âˆ’"
+                      title="-"
                       secondary
                       onPress={() =>
                         updateQuantity(item.MenuItemID, -1)
@@ -1068,22 +1384,25 @@ export default function App() {
           <>
             <Text style={styles.heading}>Checkout</Text>
 
-            <Text style={styles.label}>Select Customer</Text>
+            <View style={styles.card}>
+              <Text style={styles.cardTitle}>
+                Ordering as
+              </Text>
+              <Text style={styles.body}>
+                {account?.FirstName} {account?.LastName}
+              </Text>
+              <Text style={styles.muted}>
+                {account?.Email}
+              </Text>
+            </View>
 
-            {customers.map(customer => (
-              <Button
-                key={customer.CustomerID}
-                title={`${customer.FirstName} ${customer.LastName}`}
-                secondary={customerID !== customer.CustomerID}
-                onPress={() => setCustomerID(customer.CustomerID)}
-              />
-            ))}
-
-            <Button
-              title="Create Customer Account"
-              secondary
-              onPress={() => navigate("Account")}
-            />
+            {!!account?.IsWorkoutClient && (
+              <View style={styles.notice}>
+                <Text style={styles.success}>
+                  Your workout client discount has been applied.
+                </Text>
+              </View>
+            )}
 
             <Text style={styles.label}>Pickup Location</Text>
 
@@ -1128,7 +1447,7 @@ export default function App() {
 
             <Button
               title={busy ? "Saving Order..." : "Place Order"}
-              disabled={busy || !connected || cartCount < 3}
+              disabled={busy || loading || !connected || cartCount < 3 || !pickupID || !isCustomer}
               onPress={placeOrder}
             />
           </>
@@ -1172,11 +1491,11 @@ export default function App() {
             {!customerID && (
               <>
                 <Text style={styles.muted}>
-                  Select a customer account first.
+                  Sign in to view your order history.
                 </Text>
 
                 <Button
-                  title="Select Account"
+                  title="Sign In"
                   onPress={() => navigate("Account")}
                 />
               </>
@@ -1232,75 +1551,164 @@ export default function App() {
         );
 
       case "Account":
+        if (account) {
+          return (
+            <>
+              <Text style={styles.heading}>My Account</Text>
+
+              <View style={styles.card}>
+                <Text style={styles.cardTitle}>
+                  {account.FirstName} {account.LastName}
+                </Text>
+
+                <Text style={styles.body}>{account.Email}</Text>
+
+                {!!account.Phone && (
+                  <Text style={styles.muted}>{account.Phone}</Text>
+                )}
+
+                {isCustomer && !!account.IsWorkoutClient && (
+                  <Text style={styles.success}>
+                    Workout client - 10% discount
+                  </Text>
+                )}
+
+                {isAdmin && (
+                  <Text style={styles.success}>
+                    Administrator
+                  </Text>
+                )}
+              </View>
+
+              {isCustomer && (
+                <Button
+                  title="My Orders"
+                  onPress={() => navigate("Orders")}
+                />
+              )}
+
+              {isCustomer && cartCount >= 3 && (
+                <Button
+                  title="Continue to Checkout"
+                  onPress={() => navigate("Checkout")}
+                />
+              )}
+
+              <Button
+                title="Sign Out"
+                secondary
+                disabled={busy || loading}
+                onPress={signOut}
+              />
+            </>
+          );
+        }
+
         return (
           <>
-            <Text style={styles.heading}>My Account</Text>
-
-            <Text style={styles.muted}>
-              Select an existing demo customer or create a new record.
+            <Text style={styles.heading}>
+              {authView === "register"
+                ? "Create Account"
+                : authView === "admin"
+                  ? "Administrator Sign In"
+                  : "Welcome Back"}
             </Text>
 
-            {customers.map(customer => (
-              <View key={customer.CustomerID} style={styles.card}>
-                <Text style={styles.cardTitle}>
-                  {customer.FirstName} {customer.LastName}
-                </Text>
+            <View style={styles.card}>
+              {authView === "register" && (
+                <>
+                  <Field
+                    label="First Name"
+                    value={firstName}
+                    onChangeText={setFirstName}
+                  />
 
-                <Text style={styles.muted}>
-                  {customer.Email}
-                </Text>
+                  <Field
+                    label="Last Name"
+                    value={lastName}
+                    onChangeText={setLastName}
+                  />
 
-                <Button
-                  title={
-                    customerID === customer.CustomerID
-                      ? "Selected"
-                      : "Use This Account"
-                  }
-                  secondary={customerID !== customer.CustomerID}
-                  onPress={() => setCustomerID(customer.CustomerID)}
-                />
-              </View>
-            ))}
+                  <Field
+                    label="Phone Number"
+                    value={phone}
+                    onChangeText={setPhone}
+                  />
+                </>
+              )}
 
-            <Text style={styles.heading}>Create Account</Text>
-
-            <Field
-              label="First Name"
-              value={firstName}
-              onChangeText={setFirstName}
-            />
-
-            <Field
-              label="Last Name"
-              value={lastName}
-              onChangeText={setLastName}
-            />
-
-            <Field
-              label="Email"
-              value={email}
-              onChangeText={setEmail}
-            />
-
-            <Field
-              label="Phone"
-              value={phone}
-              onChangeText={setPhone}
-            />
-
-            <Button
-              title="Create Account"
-              disabled={busy || !connected}
-              onPress={createCustomer}
-            />
-
-            {!!cartCount && (
-              <Button
-                title="Return to Checkout"
-                secondary
-                onPress={() => navigate("Checkout")}
+              <Field
+                label="Email Address"
+                value={email}
+                onChangeText={setEmail}
               />
-            )}
+
+              <Field
+                label="Password"
+                value={password}
+                onChangeText={setPassword}
+                secure
+              />
+
+              {authView === "register" && (
+                <>
+                  <Text style={styles.muted}>
+                    Passwords must contain at least 12 characters.
+                  </Text>
+
+                  <Field
+                    label="Confirm Password"
+                    value={confirmPassword}
+                    onChangeText={setConfirmPassword}
+                    secure
+                  />
+                </>
+              )}
+
+              <Button
+                title={
+                  busy
+                    ? "Please wait..."
+                    : authView === "register"
+                      ? "Create Account"
+                      : "Sign In"
+                }
+                disabled={busy || loading || !connected}
+                onPress={authenticate}
+              />
+
+              <Button
+                title={
+                  authView === "login"
+                    ? "Create an Account"
+                    : "Customer Sign In"
+                }
+                secondary
+                disabled={busy}
+                onPress={() => {
+                  setError("");
+                  setPassword("");
+                  setConfirmPassword("");
+                  setAuthView(
+                    authView === "login" ? "register" : "login"
+                  );
+                }}
+              />
+
+              {authView !== "admin" && (
+                <Button
+                  title="Administrator Sign In"
+                  secondary
+                  disabled={busy}
+                  onPress={() => {
+                    setError("");
+                    setPassword("");
+                    setConfirmPassword("");
+                    setAuthView("admin");
+                  }}
+                />
+              )}
+            </View>
           </>
         );
 
@@ -1522,6 +1930,27 @@ export default function App() {
                 <Text style={styles.muted}>
                   Customer ID: {customer.CustomerID}
                 </Text>
+
+                <Text style={
+                  customer.IsWorkoutClient
+                    ? styles.success
+                    : styles.muted
+                }>
+                  {customer.IsWorkoutClient
+                    ? "Workout Client - 10% Discount"
+                    : "Regular Customer"}
+                </Text>
+
+                <Button
+                  title={
+                    customer.IsWorkoutClient
+                      ? "Remove Workout Client Discount"
+                      : "Enable Workout Client Discount"
+                  }
+                  secondary={!!customer.IsWorkoutClient}
+                  disabled={busy || loading}
+                  onPress={() => toggleWorkoutClient(customer)}
+                />
               </View>
             ))}
           </>
@@ -1601,6 +2030,19 @@ export default function App() {
               </Text>
             </View>
 
+            <View style={styles.card}>
+              <Text style={styles.cardTitle}>
+                Workout Client Discount
+              </Text>
+
+              <Text style={styles.price}>10% Off</Text>
+
+              <Text style={styles.body}>
+                Automatically applied after quantity-based pricing
+                for eligible workout clients.
+              </Text>
+            </View>
+
             <View style={styles.notice}>
               <Text style={styles.body}>
                 Pricing is automatically calculated based
@@ -1623,6 +2065,7 @@ export default function App() {
       <TouchableOpacity
         accessibilityRole="button"
         key={item}
+        disabled={busy}
         onPress={() => navigate(item)}
         style={[
           desktop ? styles.navItem : styles.mobileNavItem,
@@ -1651,17 +2094,36 @@ export default function App() {
           </View>
 
           <View style={styles.headerButtons}>
-            <Button
-              title="Customer"
-              secondary={mode === "customer"}
-              onPress={() => switchMode("customer")}
-            />
+            {account ? (
+              <>
+                <Text style={styles.label}>
+                  {account.FirstName}
+                  {isAdmin ? " (Admin)" : ""}
+                </Text>
 
-            <Button
-              title="Admin"
-              secondary={mode === "admin"}
-              onPress={() => switchMode("admin")}
-            />
+                <Button
+                  title="Sign Out"
+                  secondary
+                  disabled={busy || loading}
+                  onPress={signOut}
+                />
+              </>
+            ) : (
+              <>
+                <Button
+                  title="Customer"
+                  secondary
+                  disabled={busy}
+                  onPress={() => switchMode("customer")}
+                />
+
+                <Button
+                  title="Admin Login"
+                  disabled={busy}
+                  onPress={() => switchMode("admin")}
+                />
+              </>
+            )}
           </View>
         </View>
 
@@ -1672,8 +2134,8 @@ export default function App() {
             {loading
               ? "Connecting..."
               : connected
-                ? "â— Database Connected"
-                : "â— Database Disconnected"}
+                ? "● Database Connected"
+                : "● Database Disconnected"}
           </Text>
 
           <TouchableOpacity
