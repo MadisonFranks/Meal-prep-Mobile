@@ -3,6 +3,11 @@ const express = require("express");
 const cors = require("cors");
 const Database = require("better-sqlite3");
 const path = require("path");
+const createAuthRouter = require("./auth-routes");
+const {
+  requireAuth,
+  removeExpiredSessions
+} = require("./auth");
 
 const app = express();
 const PORT = 3000;
@@ -21,6 +26,15 @@ const db = new Database(
 );
 
 db.pragma("foreign_keys = ON");
+
+removeExpiredSessions(db);
+
+const customerOnly = requireAuth(db, "customer");
+const adminOnly = requireAuth(db, "admin");
+const authenticated = requireAuth(db);
+
+app.use("/api/auth", createAuthRouter(db));
+app.use("/api/admin", adminOnly);
 
 // HELPER FUNCTIONS
 
@@ -131,6 +145,7 @@ app.get("/api/menu/:id", route((req, res) => {
   const meal = db.prepare(`
     SELECT * FROM MenuItems
     WHERE MenuItemID = ?
+      AND IsAvailable = 1
   `).get(req.params.id);
 
   if (!meal) fail("Meal not found.", 404);
@@ -138,7 +153,7 @@ app.get("/api/menu/:id", route((req, res) => {
   res.json(meal);
 }));
 
-app.post("/api/menu", route((req, res) => {
+app.post("/api/menu", adminOnly, route((req, res) => {
   const {
     ItemName,
     Description = "",
@@ -197,7 +212,7 @@ app.post("/api/menu", route((req, res) => {
   });
 }));
 
-app.patch("/api/menu/:id/availability", route((req, res) => {
+app.patch("/api/menu/:id/availability", adminOnly, route((req, res) => {
   const { IsAvailable } = req.body;
 
   if (![0, 1, true, false].includes(IsAvailable)) {
@@ -221,78 +236,22 @@ app.patch("/api/menu/:id/availability", route((req, res) => {
 
 // CUSTOMERS
 
-app.get("/api/customers", route((req, res) => {
+app.get("/api/customers", adminOnly, route((req, res) => {
   res.json(db.prepare(`
     SELECT CustomerID, FirstName, LastName,
-           Email, Phone
+           Email, Phone, IsWorkoutClient
     FROM Customers
     ORDER BY CustomerID
   `).all());
 }));
 
-app.post("/api/customers", route((req, res) => {
-  const {
-    FirstName,
-    LastName,
-    Email,
-    Phone = ""
-  } = req.body;
-
-  if (
-    typeof FirstName !== "string" ||
-    typeof LastName !== "string" ||
-    !FirstName.trim() ||
-    !LastName.trim()
-  ) {
-    fail("First and last names are required.");
-  }
-
-  if (
-    typeof Email !== "string" ||
-    !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(
-      Email.trim()
-    )
-  ) {
-    fail("Enter a valid email address.");
-  }
-
-  const email = Email.trim().toLowerCase();
-
-  const id = db.transaction(() => {
-    const existing = db.prepare(`
-      SELECT CustomerID FROM Customers
-      WHERE LOWER(Email) = ?
-    `).get(email);
-
-    if (existing) {
-      fail("Email already exists.", 409);
-    }
-
-    const id = nextId("Customers", "CustomerID");
-
-    db.prepare(`
-      INSERT INTO Customers (
-        CustomerID, FirstName,
-        LastName, Email, Phone
-      )
-      VALUES (?, ?, ?, ?, ?)
-    `).run(
-      id,
-      FirstName.trim(),
-      LastName.trim(),
-      email,
-      String(Phone)
-    );
-
-    return id;
-  }).immediate();
-
-  res.status(201).json({
-    message: "Customer created.",
-    CustomerID: id
+app.post("/api/customers", (req, res) => {
+  res.status(410).json({
+    error: "Please register using /api/auth/register."
   });
-}));
+});
 
+// Authentication is required for customer orders.
 // PICKUP LOCATIONS
 
 app.get("/api/pickup-locations", route((req, res) => {
@@ -302,7 +261,7 @@ app.get("/api/pickup-locations", route((req, res) => {
   `).all());
 }));
 
-app.post("/api/pickup-locations", route((req, res) => {
+app.post("/api/pickup-locations", adminOnly, route((req, res) => {
   const {
     LocationName,
     Address = ""
@@ -352,7 +311,7 @@ app.get("/api/discounts", (req, res) => {
   res.json([]);
 });
 
-app.post("/api/discounts", (req, res) => {
+app.post("/api/discounts", adminOnly, (req, res) => {
   res.status(400).json({
     error: "Pricing is now based on fixed meal quantities."
   });
@@ -529,8 +488,12 @@ const createOrder = db.transaction(body => {
   };
 });
 
-app.post("/api/orders", route((req, res) => {
-  const order = createOrder.immediate(req.body);
+app.post("/api/orders", customerOnly, route((req, res) => {
+  const order = createOrder.immediate({
+    PickupLocationID: req.body.PickupLocationID,
+    items: req.body.items,
+    CustomerID: req.account.CustomerID
+  });
 
   res.status(201).json({
     message: "Order saved successfully.",
@@ -540,7 +503,7 @@ app.post("/api/orders", route((req, res) => {
 
 // ORDER HISTORY
 
-app.get("/api/orders", route((req, res) => {
+app.get("/api/orders", authenticated, route((req, res) => {
   const orders = db.prepare(`
     SELECT
       o.*,
@@ -557,13 +520,33 @@ app.get("/api/orders", route((req, res) => {
       ON o.CustomerID = c.CustomerID
     JOIN PickupLocations p
       ON o.PickupLocationID = p.PickupLocationID
+    WHERE (? = 1 OR o.CustomerID = ?)
     ORDER BY o.OrderID DESC
-  `).all();
+  `).all(
+    req.account.role === "admin" ? 1 : 0,
+    req.account.CustomerID ?? null
+  );
 
   res.json(orders);
 }));
 
-app.get("/api/orders/:id/items", route((req, res) => {
+app.get("/api/orders/:id/items", authenticated, route((req, res) => {
+
+  const order = db.prepare(`
+    SELECT CustomerID
+    FROM Orders
+    WHERE OrderID = ?
+  `).get(req.params.id);
+
+  if (
+    !order ||
+    (
+      req.account.role !== "admin" &&
+      order.CustomerID !== req.account.CustomerID
+    )
+  ) {
+    fail("Order not found.", 404);
+  }
   res.json(db.prepare(`
     SELECT
       oi.*,
@@ -575,7 +558,7 @@ app.get("/api/orders/:id/items", route((req, res) => {
   `).all(req.params.id));
 }));
 
-app.patch("/api/orders/:id/status", route((req, res) => {
+app.patch("/api/orders/:id/status", adminOnly, route((req, res) => {
   const { OrderStatus } = req.body;
 
   const validStatuses = [
@@ -692,7 +675,7 @@ app.get("/api/admin/dashboard", route((req, res) => {
 
 // DATABASE INTEGRITY TESTING
 
-app.get("/api/health", route((req, res) => {
+app.get("/api/health", adminOnly, route((req, res) => {
   res.json({
     integrity: db.pragma("integrity_check"),
     foreignKeys: db.pragma("foreign_key_check")
@@ -719,7 +702,7 @@ app.use((error, req, res, next) => {
 
 // START SERVER
 
-app.listen(PORT, "0.0.0.0", () => {
+app.listen(PORT, "127.0.0.1", () => {
   console.log("==============================");
   console.log("MACRO ACADEMY API");
   console.log("Database connected successfully");
