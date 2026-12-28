@@ -245,6 +245,69 @@ app.get("/api/customers", adminOnly, route((req, res) => {
   `).all());
 }));
 
+// ADMIN WORKOUT CLIENT MANAGEMENT
+
+app.patch(
+  "/api/admin/customers/:id/workout-client",
+  route((req, res) => {
+    const customerID = Number(req.params.id);
+
+    if (
+      !Number.isSafeInteger(customerID) ||
+      customerID <= 0
+    ) {
+      fail("Invalid customer ID.");
+    }
+
+    const { IsWorkoutClient } = req.body || {};
+
+    if (typeof IsWorkoutClient !== "boolean") {
+      fail("Workout client status must be true or false.");
+    }
+
+    const updateCustomer = db.transaction(() => {
+      const result = db.prepare(`
+        UPDATE Customers
+        SET IsWorkoutClient = ?
+        WHERE CustomerID = ?
+      `).run(
+        IsWorkoutClient ? 1 : 0,
+        customerID
+      );
+
+      if (!result.changes) {
+        fail("Customer not found.", 404);
+      }
+
+      return db.prepare(`
+        SELECT
+          CustomerID,
+          FirstName,
+          LastName,
+          Email,
+          Phone,
+          IsWorkoutClient
+        FROM Customers
+        WHERE CustomerID = ?
+      `).get(customerID);
+    });
+
+    const customer = updateCustomer.immediate();
+
+    res.json({
+      message: IsWorkoutClient
+        ? "Workout client discount enabled."
+        : "Workout client discount disabled.",
+      customer: {
+        ...customer,
+        IsWorkoutClient:
+          customer.IsWorkoutClient === 1
+      }
+    });
+  })
+);
+
+
 app.post("/api/customers", (req, res) => {
   res.status(410).json({
     error: "Please register using /api/auth/register."
