@@ -16,6 +16,7 @@ const MINIMUM_MEALS = 3;
 const BULK_THRESHOLD = 10;
 const STANDARD_PRICE = 12;
 const BULK_PRICE = 11;
+const WORKOUT_DISCOUNT_PERCENT = 10;
 
 app.use(cors());
 app.use(express.json({ limit: "100kb" }));
@@ -120,7 +121,8 @@ app.get("/api/pricing", (req, res) => {
     minimumMeals: MINIMUM_MEALS,
     bulkThreshold: BULK_THRESHOLD,
     standardPrice: STANDARD_PRICE,
-    bulkPrice: BULK_PRICE
+    bulkPrice: BULK_PRICE,
+    workoutDiscountPercent: WORKOUT_DISCOUNT_PERCENT
   });
 });
 
@@ -390,7 +392,8 @@ const createOrder = db.transaction(body => {
   } = body;
 
   const customer = db.prepare(`
-    SELECT CustomerID FROM Customers
+    SELECT CustomerID, IsWorkoutClient
+    FROM Customers
     WHERE CustomerID = ?
   `).get(CustomerID ?? null);
 
@@ -478,9 +481,21 @@ const createOrder = db.transaction(body => {
     });
   }
 
+  const workoutDiscountApplied =
+    customer.IsWorkoutClient === 1;
+
+  const discountCents = workoutDiscountApplied
+    ? Math.round(
+        subtotalCents * WORKOUT_DISCOUNT_PERCENT / 100
+      )
+    : 0;
+
+  const totalCents =
+    subtotalCents - discountCents;
+
   const subtotal = subtotalCents / 100;
-  const discountAmount = 0;
-  const totalAmount = subtotal;
+  const discountAmount = discountCents / 100;
+  const totalAmount = totalCents / 100;
 
   const orderID = nextId("Orders", "OrderID");
 
@@ -547,7 +562,13 @@ const createOrder = db.transaction(body => {
     Quantity: totalQuantity,
     PricePerMeal: unitPrice,
     BulkPricingApplied:
-      totalQuantity >= BULK_THRESHOLD
+      totalQuantity >= BULK_THRESHOLD,
+    WorkoutDiscountApplied:
+      workoutDiscountApplied,
+    WorkoutDiscountPercent:
+      workoutDiscountApplied
+        ? WORKOUT_DISCOUNT_PERCENT
+        : 0
   };
 });
 
@@ -772,6 +793,7 @@ app.listen(PORT, "127.0.0.1", () => {
   console.log("Minimum order: 3 meals");
   console.log("3-9 meals: $12 each");
   console.log("10+ meals: $11 each");
+  console.log("Workout clients: Additional 10% off");
   console.log(`http://localhost:${PORT}`);
   console.log("==============================");
 });
